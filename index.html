@@ -9,7 +9,7 @@
 <style>
 :root{color-scheme:light;--bg:#93846f;--ink:#1d1410;--soft:#2a1d17;--pink:#1d1410}
 *{box-sizing:border-box;min-width:0}
-html,body{height:100%}
+html,body{height:100%;touch-action:none;overscroll-behavior:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 'Josefin Sans',system-ui,sans-serif;overflow:hidden}
 #stage{position:fixed;inset:0;background:#93846f}
 canvas{width:100%;height:100%;display:block;touch-action:none;cursor:grab;outline-offset:-4px}
@@ -19,6 +19,7 @@ header{top:0;padding-top:max(20px,env(safe-area-inset-top))}
 h1{font:300 clamp(30px,4.4vw,42px)/1.1 'Josefin Sans',system-ui,sans-serif;letter-spacing:-.03em;margin:0}
 button{font:400 18px/1 'Josefin Sans',system-ui,sans-serif;min-height:48px;padding:0 22px;border:0;border-radius:24px;background:#1d1410;color:#fbf1e2;cursor:pointer;pointer-events:auto}
 body.ar header,body.ar footer p{color:#fff;text-shadow:0 0 3px #000,0 1px 10px #000}body.ar header p{color:#fff}body.ar button{background:#c46c5a;color:#1d1410}
+.row{display:flex;flex-wrap:wrap;gap:10px}#back{background:#fbf1e2!important;color:#1d1410}
 [hidden]{display:none!important}
 #cam{position:fixed;width:2px;height:2px;opacity:.01;pointer-events:none}
 header p{margin:4px 0 0;font-size:15px;color:var(--soft);max-width:36ch}
@@ -37,7 +38,7 @@ footer p{margin:0;font-size:14px;color:var(--soft);max-width:44ch}
 <video id="cam" playsinline muted hidden></video>
 <p id="msg">Noktalar yerleşiyor…</p>
 <footer>
-  <button id="arbtn" hidden>AR'da gör</button>
+  <div class="row"><button id="arbtn" hidden>AR’da gör</button><button id="back" hidden>Karta geri koy</button></div>
   <p id="note">Sürükleyerek döndür, iki parmakla yakınlaş.</p>
 </footer>
 <script type="text/plain" id="jsqr">/* jsQR 1.4.0, Apache-2.0, github.com/cozmo/jsQR */
@@ -10341,7 +10342,7 @@ function findAlignmentPattern(matrix, alignmentPatternQuads, topRight, topLeft, 
 {
 const $ = i => document.getElementById(i), cv = $('c'), calm = matchMedia('(prefers-reduced-motion:reduce)').matches;
 const VIEWS = {
-  twig: { make: Abelia.makeTwig, at: [.004, .034, 0], w: .15, h: .25, size: .00040, near: .035, pitch: .08, yaw: -.1, sway: 0 }
+  twig: { make: Abelia.makeTwig, at: [.004, .034, 0], w: .15, h: .25, size: .00040, near: .17, pitch: .08, yaw: -.1, sway: 0 }
 };
 // p: position. c: original colour, read only as brightness. l: 0 for points and thread roots, 1 for thread tips.
 const VS = `attribute vec3 p;attribute vec4 c;attribute float l;uniform mat4 m;uniform float s,t,g,e,focus,dof,top,gain;uniform mediump float line;varying mediump vec4 k;
@@ -10474,12 +10475,24 @@ const rot = (al, be, ga) => {                      // device to world (x east, y
   return mm([[C(a) * C(g) - S(a) * S(b) * S(g), -C(b) * S(a), C(a) * S(g) + C(g) * S(a) * S(b)], [C(g) * S(a) + C(a) * S(b) * S(g), C(a) * C(b), S(a) * S(g) - C(a) * C(g) * S(b)], [-C(b) * S(g), S(b), C(b) * C(g)]],
     [[C(o), -S(o), 0], [S(o), C(o), 0], [0, 0, 1]]);
 };
+// Move the plant with the finger: along the table when the phone looks down at it, otherwise parallel to the screen
+const ray = (x, y) => mul(ar.R, [(x - cv.clientWidth / 2) / ar.f, -(y - cv.clientHeight / 2) / ar.f, -1]);
+function carry(x0, y0, x1, y1) {
+  const P = ar.A.map((a, i) => a + ar.off[i]), a = ray(x0, y0), b = ray(x1, y1), steep = v => v[2] / Math.hypot(...v) < -.3;
+  let d;
+  if (P[2] < -.02 && steep(a) && steep(b)) d = [0, 1].map(i => b[i] * P[2] / b[2] - a[i] * P[2] / a[2]).concat(0);
+  else { const z = Math.max(.05, -dot3(tr(ar.R)[2], P)); d = mul(ar.R, [(x1 - x0) / ar.f * z, -(y1 - y0) / ar.f * z, 0]); }
+  const o = ar.off.map((v, i) => v + d[i]), L = Math.hypot(...o), m = Math.min(1, .8 / (L || 1));
+  ar.off = o.map(v => v * m); $('back').hidden = false;
+}
 const face = () => { ar.psi = Math.atan2(-ar.A[0], ar.A[1]); ar.yaw0 = yaw; };
 function arView(W, H) {
   const c = $('cam'), R = ar.R, T = tr(R), s = ar.scale, k = c.videoWidth ? Math.max(W / c.videoWidth, H / c.videoHeight) * Math.max(c.videoWidth, c.videoHeight) * FOC : H * FOC;
-  if (ar.goal) ar.A = ar.A.map((a, i) => a + (ar.goal[i] - a) * .3);
+  // Follow the card: small differences are measuring noise and are eased in slowly; while a finger is down the plant is the finger's
+  if (ar.goal && !held.size) { const e = Math.hypot(...ar.goal.map((g, i) => g - ar.A[i])), q = Math.max(.05, Math.min(.35, e / .04)); ar.A = ar.A.map((a, i) => a + (ar.goal[i] - a) * q); }
+  ar.f = k / (H / cv.clientHeight); ar.scale += (ar.want - ar.scale) * .35;
   const p = ar.psi - (yaw - ar.yaw0), C = Math.cos(p), S = Math.sin(p), M = mm(T, [[C, 0, S], [S, 0, -C], [0, 1, 0]]).map(r => r.map(x => x * s));
-  const base = VIEWS[cur].data.pos, b = [base[0], base[1], base[2]], a = mul(T, ar.A), t = M.map((r, i) => a[i] - dot3(r, b));
+  const base = VIEWS[cur].data.pos, b = [base[0], base[1], base[2]], a = mul(T, ar.A.map((x, i) => x + ar.off[i])), t = M.map((r, i) => a[i] - dot3(r, b));
   scan(c);
   return { X: M[0], Y: M[1], Z: M[2], tx: t[0], ty: t[1], tz: t[2], px: 2 * k / W, py: 2 * k / H, D: Math.max(.03, -t[2]) };
 }
@@ -10503,7 +10516,7 @@ function found({ data }) {
   const t = ((a[0] - b[0]) * (b[1] - e[1]) - (a[1] - b[1]) * (b[0] - e[0])) / n, x = a[0] + t * (c[0] - a[0]), y = a[1] + t * (c[1] - a[1]);
   ar.spot = { x, y, size, t: performance.now() };
   ar.goal = mul(ar.shotR, [(x - w / 2) / f * z, -(y - h / 2) / f * z, -z]);
-  if (!ar.locked) { ar.locked = true; ar.A = ar.goal; face(); grow = calm ? 1 : 0; $('note').textContent = 'Mutlu yıllar! Kartı kadrajda tut, çevresinde dolaş.'; }
+  if (!ar.locked) { ar.locked = true; ar.A = ar.goal; face(); grow = calm ? 1 : 0; $('note').textContent = 'Mutlu yıllar! Tek parmakla taşı, iki parmakla büyüt ya da döndür.'; }
 }
 const sense = e => { if (ar && e.beta !== null) ar.R = rot(e.alpha || 0, e.beta, e.gamma); };
 async function startAR() {
@@ -10515,16 +10528,23 @@ async function startAR() {
   const c = $('cam'), R = rot(0, 90, 0), can = document.createElement('canvas');
   c.hidden = false; c.srcObject = stream; await c.play().catch(() => 0);
   const worker = new Worker(URL.createObjectURL(new Blob([$('jsqr').textContent, `;onmessage=({data:{d,w,h}})=>{const r=self.jsQR(d,w,h,{inversionAttempts:'dontInvert'}),l=r&&r.location;postMessage({w,h,q:l&&[l.topLeftCorner,l.topRightCorner,l.bottomRightCorner,l.bottomLeftCorner].map(p=>[p.x,p.y])});}`], { type: 'text/javascript' })));
-  ar = { R, A: mul(R, [0, -.07, -.3]), scale: .8, at: 0, busy: false, turn: 0, worker, cv: can, cx: can.getContext('2d', { willReadFrequently: true }), stream, psi: 0, yaw0: yaw };
-  document.body.classList.add('ar'); face(); worker.onmessage = found; addEventListener('deviceorientation', sense);
-  grow = calm ? 1 : 0; $('arbtn').textContent = 'AR’dan çık'; $('note').textContent = 'Kamerayı karttaki koda tut, bitki üstünde büyüsün.';
+  ar = { R, A: mul(R, [0, -.07, -.3]), scale: .8, want: .8, off: [0, 0, 0], f: 600, at: 0, busy: false, turn: 0, worker, cv: can, cx: can.getContext('2d', { willReadFrequently: true }), stream, psi: 0, yaw0: yaw };
+  held.clear(); grip = null; document.body.classList.add('ar'); face(); worker.onmessage = found; addEventListener('deviceorientation', sense);
+  grow = calm ? 1 : 0; $('arbtn').textContent = 'AR’dan çık'; $('note').textContent = 'Kamerayı karttaki koda tut. Tek parmakla taşı, iki parmakla büyüt ya da döndür.';
 }
 function stopAR() {
-  removeEventListener('deviceorientation', sense); ar.stream.getTracks().forEach(t => t.stop()); ar.worker.terminate(); ar = null; document.body.classList.remove('ar');
+  removeEventListener('deviceorientation', sense); ar.stream.getTracks().forEach(t => t.stop()); ar.worker.terminate(); ar = null; document.body.classList.remove('ar'); $('back').hidden = true; held.clear(); grip = null;
   $('cam').srcObject = null; $('cam').hidden = true; $('arbtn').textContent = 'AR’da gör'; show(cur);
 }
 if ($('jsqr') && navigator.mediaDevices?.getUserMedia) { $('arbtn').hidden = false; $('arbtn').onclick = () => ar ? stopAR() : startAR(); }
-const held = new Map(), zoom = k => { if (ar) { ar.scale = Math.max(.3, Math.min(8, ar.scale / k)); return; } dist = Math.max(VIEWS[cur].near, Math.min(fit * 2, dist * k)); dirty = true; };
+const held = new Map(), lim = d => Math.max(VIEWS[cur].near, Math.min(fit * 1.6, d));
+let grip = null;                                   // two-finger gesture: values at its start, so nothing accumulates or jumps
+const pinchOf = () => { const [a, b] = [...held.values()]; return { d: Math.max(20, Math.hypot(a[0] - b[0], a[1] - b[1])), t: Math.atan2(b[1] - a[1], b[0] - a[0]), x: (a[0] + b[0]) / 2, y: (a[1] + b[1]) / 2 }; };
+const size = v => { ar.want = Math.max(.3, Math.min(3, v)); $('back').hidden = false; };
+function zoomTo(d, x, y) {                         // keep the point under the fingers or cursor where it is
+  const d0 = dist; dist = lim(d); const k = 1 - d0 / dist; pan((x - cv.clientWidth / 2) * k, (y - cv.clientHeight / 2) * k); dirty = true;
+}
+const zoom = (k, x = cv.clientWidth / 2, y = cv.clientHeight / 2) => ar ? size(ar.want / k) : zoomTo(dist * k, x, y);
 const turn = (x, y) => { stir = Math.min(1, stir + Math.hypot(x, y) * .35); yaw -= x; pitch = Math.max(-.25, Math.min(1.5, pitch + y)); idle = 0; spin = false; dirty = true; };
 function pan(dx, dy) {
   if (ar) return;
@@ -10532,20 +10552,33 @@ function pan(dx, dy) {
   const mv = [-dx * cy - dy * sy * sp, dy * Math.cos(pitch), dx * sy - dy * cy * sp];
   at = at.map((a, i) => Math.max(v.at[i] - v.w / 2, Math.min(v.at[i] + v.w / 2, a + mv[i] * k))); dirty = true;
 }
-cv.addEventListener('pointerdown', e => { cv.setPointerCapture(e.pointerId); held.set(e.pointerId, [e.clientX, e.clientY]); });
+cv.addEventListener('pointerdown', e => {
+  if (held.size > 1) return;
+  try { cv.setPointerCapture(e.pointerId); } catch {}
+  held.set(e.pointerId, [e.clientX, e.clientY]); spin = false; idle = 0;
+  if (held.size === 2) { const g = pinchOf(); grip = { ...g, size: ar ? ar.want : 0, dist, yaw, turn: 0, on: false }; }
+});
 cv.addEventListener('pointermove', e => {
   const o = held.get(e.pointerId); if (!o) return;
-  const nx = [e.clientX, e.clientY];
-  if (held.size === 1) { if (e.shiftKey) pan(nx[0] - o[0], nx[1] - o[1]); else turn((nx[0] - o[0]) * .007, (nx[1] - o[1]) * .006); }
-  else if (held.size === 2) {
-    const q = [...held].find(([i]) => i !== e.pointerId)[1], a = Math.hypot(o[0] - q[0], o[1] - q[1]), b = Math.hypot(nx[0] - q[0], nx[1] - q[1]);
-    if (a > 5 && b > 5) zoom(a / b);
-    pan((nx[0] - o[0]) / 2, (nx[1] - o[1]) / 2); spin = false;
+  held.set(e.pointerId, [e.clientX, e.clientY]); idle = 0;
+  if (held.size === 2) {
+    const g = pinchOf(), w = Math.atan2(Math.sin(g.t - grip.t), Math.cos(g.t - grip.t));
+    grip.t = g.t; grip.turn += w;
+    if (!grip.on && Math.abs(grip.turn) > .14) { grip.on = true; grip.turn = 0; }     // ignore small twists while pinching
+    if (ar) { size(grip.size * g.d / grip.d); carry(grip.x, grip.y, g.x, g.y); }
+    else { pan(g.x - grip.x, g.y - grip.y); zoomTo(grip.dist * grip.d / g.d, g.x, g.y); }
+    if (grip.on) yaw = grip.yaw + grip.turn;
+    grip.x = g.x; grip.y = g.y; dirty = true;
+  } else if (!grip) {                              // the finger left over from a pinch does nothing until it is lifted
+    if (ar) carry(o[0], o[1], e.clientX, e.clientY);
+    else if (e.shiftKey) pan(e.clientX - o[0], e.clientY - o[1]);
+    else turn((e.clientX - o[0]) * .007, (e.clientY - o[1]) * .006);
   }
-  held.set(e.pointerId, nx);
 });
-for (const t of ['pointerup', 'pointercancel', 'lostpointercapture']) cv.addEventListener(t, e => held.delete(e.pointerId));
-cv.addEventListener('wheel', e => { e.preventDefault(); zoom(Math.exp(Math.max(-60, Math.min(60, e.deltaY)) * .004)); }, { passive: false });
+for (const t of ['pointerup', 'pointercancel', 'lostpointercapture']) cv.addEventListener(t, e => { held.delete(e.pointerId); if (!held.size) grip = null; });
+for (const t of ['gesturestart', 'gesturechange']) document.addEventListener(t, e => e.preventDefault(), { passive: false });   // Safari's own page zoom
+$('back').onclick = () => { if (ar) { ar.off = [0, 0, 0]; ar.want = .8; yaw = ar.yaw0; $('back').hidden = true; } };
+cv.addEventListener('wheel', e => { e.preventDefault(); zoom(Math.exp(Math.max(-60, Math.min(60, e.deltaY)) * .004), e.clientX, e.clientY); }, { passive: false });
 cv.addEventListener('keydown', e => {
   const k = { ArrowLeft: () => turn(.12, 0), ArrowRight: () => turn(-.12, 0), ArrowUp: () => turn(0, .1), ArrowDown: () => turn(0, -.1), '+': () => zoom(.88), '-': () => zoom(1.14) }[e.key];
   if (k) { e.preventDefault(); k(); }
